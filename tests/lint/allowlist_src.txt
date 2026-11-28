@@ -22,3 +22,10 @@ platform/windows/console_signals.cpp: mutex atomic
 # across reactor lifetimes, not app data, so an atomic is the right tool
 # rather than a message loop.
 platform/windows/wait_reactor.cpp: atomic
+
+# The display clock's compositor waiter: one OS thread (CreateThread) blocked
+# in the DWM/D3DKMT vblank wait, publishing the latest frame time, the
+# smoothed period and a frame counter for the owner to read. It never touches
+# the owner's data or takes a lock; three single-word atomics are the whole
+# interface, the same shape as the console control handler above.
+platform/windows/display_clock.cpp: atomic
