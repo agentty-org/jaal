@@ -172,6 +172,8 @@ if(JAAL_BUILD_BENCH AND EXISTS ${PROJECT_SOURCE_DIR}/bench/CMakeLists.txt)
 endif()
 
 # ── install ──────────────────────────────────────────────────────────────
+option(JAAL_INSTALL "Install jaal (off when a project above vendors it)" ${PROJECT_IS_TOP_LEVEL})
+if(JAAL_INSTALL)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
@@ -190,3 +192,4 @@ install(FILES
         ${PROJECT_BINARY_DIR}/jaal-config.cmake
         ${PROJECT_BINARY_DIR}/jaal-config-version.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/jaal)
+endif()
