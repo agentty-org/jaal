@@ -133,7 +133,8 @@ struct Split {
     static Cmd update(Model& m, Focus f)   { m.focus = f.to; return {}; }
 
     static std::optional<Msg> on(const Model& m, const Key& k) {
-        if (k.c == '\t') return Focus{(m.focus + 1) % 4};
+        // Msg{...}, not a bare Focus: the two-step conversion trips GCC's -Wmaybe-uninitialized at -O2.
+        if (k.c == '\t') return Msg{Focus{(m.focus + 1) % 4}};
         switch (m.focus) {
             case 0:  return L::on(m.left, k);
             case 1:  return R::on(m.right, k);

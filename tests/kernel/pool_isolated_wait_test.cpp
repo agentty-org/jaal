@@ -64,15 +64,15 @@ void waits_for_busy_isolated(const jaal::unlocked& cap) {
 
     {
         jaal::kernel::pool p{1};
-        p.post_isolated([](std::stop_token st, flags_t f) {
-            f->inside.store(true, std::memory_order_release);
+        p.post_isolated([](std::stop_token st, flags_t job) {
+            job->inside.store(true, std::memory_order_release);
             // Cooperative: poll the token the way a scan polls between
             // files. Long enough that an unbounded shutdown() would
             // certainly return first.
             for (int i = 0; i < 2000 && !st.stop_requested(); ++i)
                 std::this_thread::sleep_for(1ms);
-            f->observed_stop.store(st.stop_requested(), std::memory_order_release);
-            f->inside.store(false, std::memory_order_release);
+            job->observed_stop.store(st.stop_requested(), std::memory_order_release);
+            job->inside.store(false, std::memory_order_release);
         }, f);
 
         // Let it actually enter the body before we tear down.
@@ -102,10 +102,10 @@ void abandons_wedged_isolated(const jaal::unlocked& cap) {
 
     {
         jaal::kernel::pool p{1};
-        p.post_isolated([](std::stop_token, flags_t f) {
-            f->inside.store(true, std::memory_order_release);
+        p.post_isolated([](std::stop_token, flags_t job) {
+            job->inside.store(true, std::memory_order_release);
             // Deliberately ignores the token, like a blocking syscall.
-            while (!f->release.load(std::memory_order_acquire))
+            while (!job->release.load(std::memory_order_acquire))
                 std::this_thread::sleep_for(1ms);
         }, f);
         while (!f->inside.load(std::memory_order_acquire))
@@ -132,7 +132,7 @@ void clean_shutdown_reports_zero(const jaal::unlocked& cap) {
     std::printf("--- a pool with no work shuts down clean ---\n");
     jaal::kernel::pool p{2};
     auto f = flags_t::make();
-    p.post_isolated([](std::stop_token, flags_t f) { f->ran.fetch_add(1); }, f);
+    p.post_isolated([](std::stop_token, flags_t job) { job->ran.fetch_add(1); }, f);
     std::this_thread::sleep_for(30ms);          // let it finish on its own
     check(p.shutdown(cap, 1s) == 0, "a finished isolated task is not abandoned");
     check(f->ran.load() == 1, "the task ran exactly once");
