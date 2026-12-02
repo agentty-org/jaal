@@ -5,10 +5,15 @@
 #include <jaal/kernel/guarded.hpp>
 #include <jaal/kernel/pool.hpp>
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <memory>
 #include <stop_token>
 #include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 using jaal::Sync;
@@ -33,6 +38,16 @@ static_assert(Sync<HoldsOwned>);
 static_assert(Sync<ConstShared>);
 static_assert(Sync<jaal::guarded<std::string>>);
 
+// std::pair, std::tuple, std::array: each element is checked as a field.
+struct ArrAtomics   { std::array<std::atomic<int>, 4> a; };
+struct PairAtomics  { std::pair<std::atomic<int>, std::atomic<bool>> p; };
+struct TupleAtomics { std::tuple<std::atomic<int>, jaal::guarded<int>> t; };
+struct ArrGuarded   { std::array<jaal::guarded<int>, 2> g; };
+static_assert(Sync<ArrAtomics>);
+static_assert(Sync<PairAtomics>);
+static_assert(Sync<TupleAtomics>);
+static_assert(Sync<ArrGuarded>);
+
 // ── what isn't ───────────────────────────────────────────────────────────
 struct Writable   { std::string s; };                       // anyone can write it
 struct ConstPtr   { const std::shared_ptr<int> p; };        // the int is writable
@@ -53,6 +68,16 @@ static_assert(!Sync<LooseStop>);
 static_assert(!Sync<Opaque>);
 static_assert(!Sync<int>);           // a bare int is a writable field
 static_assert(std::is_same_v<jaal::sync_culprit_t<Writable>, std::string>);
+
+struct ArrInts { std::array<int, 2> a; };                   // writable elements
+static_assert(!Sync<ArrInts>);
+
+// A tuple protocol that declares a const element over writable state.
+class TupleConstLiar { int n_ = 0; public: template <std::size_t> const int& get() const { return n_; } };
+template <> struct std::tuple_size<TupleConstLiar> : std::integral_constant<std::size_t, 1> {};
+template <> struct std::tuple_element<0, TupleConstLiar> { using type = const int; };
+static_assert(!Sync<TupleConstLiar>);
+static_assert(jaal::sync_reason<TupleConstLiar>().view().find("tuple protocol") != std::string_view::npos);
 
 // An opt-in is a human's claim.
 class Counter { std::atomic<int> n_{0}; public: void bump() { ++n_; } };

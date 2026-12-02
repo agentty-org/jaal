@@ -2,9 +2,11 @@
 
 #include <jaal/jaal.hpp>
 
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -70,6 +72,14 @@ int diff_tests() {
     CHECK(jaal::diff(NoEq{}, NoEq{}).empty());
     o = {}; o.report_opaque = true;
     CHECK(jaal::diff(NoEq{}, NoEq{}, o).size() == 1);
+
+    // std::pair and std::array of a struct without ==: walked element by element.
+    std::pair<Opaque, int> p1{{1}, 2}, p2{{3}, 2};
+    d = jaal::diff(p1, p2);
+    CHECK(d.size() == 1 && d[0].path == ".0.0");
+    std::array<Opaque, 2> a1{{{1}, {2}}}, a2{{{1}, {5}}};
+    d = jaal::diff(a1, a2);
+    CHECK(d.size() == 1 && d[0].path == ".1.0");
     return 0;
 }
 

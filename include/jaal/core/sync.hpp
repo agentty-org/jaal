@@ -15,6 +15,7 @@
 //   const shared_ptr<U>,
 //   const unique_ptr<U>         Sync when U is: the pointer can't be reseated
 //   nested plain struct         Sync when its fields are
+//   std::pair, tuple, array     Sync when each element is, as a field
 //   anything else               NOT: a plain writable field is a data race
 //
 // A class jaal can't see inside opts in with sync_opt_in, and that is a
@@ -22,9 +23,13 @@
 // An opted-in field still has to be const unless the type can't be assigned,
 // since assigning the whole field is a write. Keep opt-ins rare and commented.
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <memory>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 
 #include "../meta/diagnose.hpp"
 #include "../meta/fields.hpp"
@@ -65,6 +70,13 @@ concept owning_pointer = requires { typename owned_pointee<T>::type; };
 template <class U>
 inline constexpr bool reseatable = std::is_copy_assignable_v<U> || std::is_move_assignable_v<U>;
 
+// std::pair, std::tuple and std::array have a tuple protocol, so the walker
+// won't bind them. Each element is a field as declared, like a C array's.
+template <class T> inline constexpr bool fixed_std_tuple = false;
+template <class A, class B> inline constexpr bool fixed_std_tuple<std::pair<A, B>> = true;
+template <class... A> inline constexpr bool fixed_std_tuple<std::tuple<A...>> = true;
+template <class T, std::size_t N> inline constexpr bool fixed_std_tuple<std::array<T, N>> = true;
+
 struct sync_policy {
     template <class T>
     using field_list = meta::declared_fields_t<T>;
@@ -84,6 +96,8 @@ struct sync_policy {
         else if constexpr (std::is_const_v<T>)
             return std::conditional_t<Frozen<U>, d::accept, d::reject>{};
         else if constexpr (is_plain_atomic<U>)                 return d::accept{};
+        else if constexpr (fixed_std_tuple<U>)
+            return typename stdshape::elements<stdshape::shape_t<U>>::template as<d::into>{};
         else if constexpr (std::is_array_v<U> || meta::aggregate_struct<U>)
             return d::structural{};
         // No field reflection (MSVC): a plain class can't be looked inside,
@@ -163,6 +177,10 @@ consteval auto sync_reason() {
         }
         if constexpr (std::is_const_v<C>)
             m += "which is const but not Frozen (it can still change through const access)";
+        else if constexpr (detail::stdshape::user_tuple_like<std::remove_cv_t<C>>)
+            m += "a class with a tuple protocol, which jaal won't take as a list of "
+                 "its fields; make it a guarded<U>, or if every member function is "
+                 "safe to call concurrently, specialise jaal::sync_opt_in for it";
         else if constexpr (std::is_class_v<C> && !meta::aggregate_struct<C>)
             m += "a class jaal can't see inside; make it a guarded<U>, or if every "
                  "member function is safe to call concurrently, specialise "

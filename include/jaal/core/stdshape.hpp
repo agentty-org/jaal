@@ -21,6 +21,7 @@
 
 #include <array>
 #include <chrono>
+#include <complex>
 #include <cstddef>
 #include <deque>
 #include <exception>
@@ -32,6 +33,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <span>
 #include <stop_token>
@@ -43,6 +45,8 @@
 #include <utility>
 #include <variant>
 #include <vector>
+
+#include "../meta/fields.hpp"
 
 namespace jaal::detail::stdshape {
 
@@ -97,10 +101,15 @@ template <class T> struct shape_of<std::weak_ptr<T>>   { using type = shared_own
 // ── views: borrow memory someone else owns ──────────────────────────────
 template <class C, class Tr> struct shape_of<std::basic_string_view<C, Tr>> { using type = view; };
 template <class T, std::size_t E> struct shape_of<std::span<T, E>> { using type = view; };
+template <class I, class S, std::ranges::subrange_kind K>
+struct shape_of<std::ranges::subrange<I, S, K>> { using type = view; };
 
 // ── plain values ────────────────────────────────────────────────────────
 template <class R, class P> struct shape_of<std::chrono::duration<R, P>> { using type = value_of<R>; };
 template <class C, class D> struct shape_of<std::chrono::time_point<C, D>> { using type = value_of<D>; };
+// Tuple-like since C++26, so jaal can't trust a binding to list their state.
+template <class T> struct shape_of<std::complex<T>> { using type = value_of<T>; };
+template <class T, T... I> struct shape_of<std::integer_sequence<T, I...>> { using type = value; };
 
 template <class T> struct shape_of<std::allocator<T>>      { using type = value; };
 template <class T> struct shape_of<std::char_traits<T>>    { using type = value; };
@@ -130,6 +139,11 @@ template <> struct shape_of<std::exception_ptr> { using type = sync_handle; };
 
 
 // ── shape queries, for policies and diagnostics ───────────────────────────
+
+// A class outside this table with a tuple protocol: jaal won't take its
+// get<I>() as a list of its state (meta/fields.hpp), so it needs an opt-in.
+template <class T>
+concept user_tuple_like = std::is_same_v<shape_t<T>, unknown> && meta::has_tuple_protocol<T>;
 
 // The element types a shape is built from, as a walk decision:
 //   owns<A...>         → into<A...>

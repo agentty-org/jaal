@@ -191,12 +191,14 @@ So `Sendable<T>` is defined by structure:
 |---|---|
 | arithmetic, enum, `std::byte`, `bool` | always |
 | `std::string`, `std::vector<U>`, `std::optional<U>`, `std::variant<Us...>`, `std::pair`, `std::tuple`, `std::array`, `std::map`, `std::unordered_map`, `std::unique_ptr<U>` | when every `U` is |
+| `std::complex<U>` | when `U` is |
 | `std::shared_ptr<const U>` | when `U` is `Frozen` (4.3) |
 | `std::shared_ptr<U>` (non-const) | never |
-| `T*`, `T&`, `std::string_view`, `std::span`, iterators, `std::function` | never |
+| `T*`, `T&`, `std::string_view`, `std::span`, `std::ranges::subrange`, iterators, `std::function` | never |
 | `std::move_only_function<Sig>` | never as data. Tasks use a separate path (4.6) |
 | an aggregate struct | when every field is, checked recursively |
 | a class with private fields | never, unless it opts in |
+| any other class with a tuple protocol (`std::tuple_size<T>`) | never, unless it opts in: a binding then yields what `get<I>()` declares, not the class's state |
 
 Opt-in for classes jaal can't look inside:
 

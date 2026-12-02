@@ -7,14 +7,19 @@
 
 #include <array>
 #include <chrono>
+#include <complex>
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -87,6 +92,26 @@ static_assert(!Frozen<BadTree>);
 // ── classes jaal can't see inside ────────────────────────────────────────
 class Opaque { [[maybe_unused]] int x_ = 0; public: Opaque() = default; };
 static_assert(!Frozen<Opaque>);
+
+// A tuple protocol can hide a `mutable` field or a pointer: not trusted.
+class TupleMut { mutable int cache_ = 0; public: template <std::size_t> int get() const { return cache_; } };
+class TuplePtr {
+    std::string s_;
+    [[maybe_unused]] int* p_ = nullptr;
+public:
+    template <std::size_t> const std::string& get() const { return s_; }
+};
+template <> struct std::tuple_size<TupleMut> : std::integral_constant<std::size_t, 1> {};
+template <> struct std::tuple_element<0, TupleMut> { using type = int; };
+template <> struct std::tuple_size<TuplePtr> : std::integral_constant<std::size_t, 1> {};
+template <> struct std::tuple_element<0, TuplePtr> { using type = std::string; };
+static_assert(!Frozen<TupleMut>);
+static_assert(!Frozen<TuplePtr>);
+static_assert(jaal::frozen_reason<TuplePtr>().view().find("tuple protocol") != std::string_view::npos);
+
+static_assert(Frozen<std::complex<double>>);
+static_assert(Frozen<std::integer_sequence<int, 1, 2>>);
+static_assert(!Frozen<std::ranges::subrange<int*>>);
 
 class Point {
     int x_ = 0, y_ = 0;
