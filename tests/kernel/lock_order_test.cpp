@@ -13,12 +13,34 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <future>
 #include <memory>
 #include <stop_token>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
+
+// A tuple protocol's declared elements are walked for JoinFree: they can only
+// add a joiner to find. The class stays opaque to Sendable, Frozen and Sync.
+struct DeclaresPool {
+    std::unique_ptr<jaal::kernel::pool> p;
+    template <std::size_t> const std::unique_ptr<jaal::kernel::pool>& get() const { return p; }
+};
+struct DeclaresInt {
+    int n = 0;
+    template <std::size_t> int get() const { return n; }
+};
+template <> struct std::tuple_size<DeclaresPool> : std::integral_constant<std::size_t, 1> {};
+template <> struct std::tuple_element<0, DeclaresPool> { using type = std::unique_ptr<jaal::kernel::pool>; };
+template <> struct std::tuple_size<DeclaresInt> : std::integral_constant<std::size_t, 1> {};
+template <> struct std::tuple_element<0, DeclaresInt> { using type = int; };
+static_assert(!jaal::JoinFree<DeclaresPool>);
+static_assert(!jaal::JoinFree<std::vector<DeclaresPool>>);
+static_assert(jaal::JoinFree<DeclaresInt>);
+static_assert(!jaal::meta::aggregate_struct<DeclaresInt>);
 
 namespace {
 

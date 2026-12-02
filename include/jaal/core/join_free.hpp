@@ -17,9 +17,14 @@
 // to an incomplete type, or a class jaal can't look inside. The second is
 // the same limit Sendable has, closed the same way: a class with no visible
 // fields is accepted (shallow rule), and its author marks it if it joins.
+// A class with its own tuple protocol is walked through the elements its
+// get<I>() declares: they can only add joiners to find, never hide one.
 
+#include <cstddef>
 #include <memory>
+#include <tuple>
 #include <type_traits>
+#include <utility>
 
 #include "../meta/fields.hpp"
 #include "capability.hpp"
@@ -66,6 +71,12 @@ struct join_free_policy {
             return typename s::elements<S>::template as<d::into>{};
         // A struct the walker can see into: check its fields.
         else if constexpr (std::is_class_v<U> && meta::aggregate_struct<U>) return d::structural{};
+        // Sendable and Frozen must not trust a tuple protocol (meta/fields.hpp),
+        // but an opt-OUT check loses nothing by looking at what it declares.
+        else if constexpr (s::user_tuple_like<U> && meta::destructurable<U>)
+            return []<std::size_t... I>(std::index_sequence<I...>) {
+                return d::into<std::remove_cvref_t<std::tuple_element_t<I, U>>...>{};
+            }(std::make_index_sequence<std::tuple_size_v<U>>{});
         // A class it can't see into (user constructors, private members) is
         // accepted at ANY depth, not just at the top: JoinFree is an opt-OUT
         // property -- a joining type is marked joins_on_destroy where it is
