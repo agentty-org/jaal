@@ -40,10 +40,10 @@ static int run(const jaal::unlocked& cap) {
     {
         auto f = flags_t::make();
         jaal::kernel::worker_group g;
-        g.post([](std::stop_token, flags_t f) {
-            f->started = true;
+        g.post([](std::stop_token, flags_t job) {
+            job->started = true;
             std::this_thread::sleep_for(300ms);   // deliberately not cooperative
-            f->finished = true;
+            job->finished = true;
         }, f);
         while (!f->started) std::this_thread::yield();
         g.stop(cap);
@@ -54,8 +54,8 @@ static int run(const jaal::unlocked& cap) {
     {
         auto f = flags_t::make();
         jaal::kernel::worker_group g;
-        g.post([](const jaal::unlocked& job_cap, std::stop_token st, flags_t f) {
-            if (jaal::kernel::delay_for(job_cap, st, 30s)) f->finished = true;
+        g.post([](const jaal::unlocked& job_cap, std::stop_token st, flags_t job) {
+            if (jaal::kernel::delay_for(job_cap, st, 30s)) job->finished = true;
         }, f);
         const auto t0 = std::chrono::steady_clock::now();
         g.stop(cap);
@@ -68,7 +68,7 @@ static int run(const jaal::unlocked& cap) {
         auto f = flags_t::make();
         jaal::kernel::worker_group g;
         g.stop(cap);
-        g.post([](std::stop_token, flags_t f) { ++f->ran; }, f);
+        g.post([](std::stop_token, flags_t job) { ++job->ran; }, f);
         g.stop(cap);
         ok(f->ran.load() == 0, "3: a post after stop() is dropped");
     }
@@ -78,9 +78,9 @@ static int run(const jaal::unlocked& cap) {
         auto f = flags_t::make();
         {
             jaal::kernel::worker_group g;
-            g.post([](std::stop_token, flags_t f) {
+            g.post([](std::stop_token, flags_t job) {
                 std::this_thread::sleep_for(100ms);
-                f->finished = true;
+                job->finished = true;
             }, f);
         }
         ok(f->finished.load(), "4: destruction waited for the job");

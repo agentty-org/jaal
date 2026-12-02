@@ -120,8 +120,10 @@ int routes_to_the_right_child() {
 
     h.send(ToTab{1, Tab::Bump{}});
     h.advance(1ms);
-    CHECK(App::Tabs::find(h.model().tabs, 0)->n == 0);   // untouched
-    CHECK(App::Tabs::find(h.model().tabs, 1)->n == 1);   // folded
+    const auto* t0 = App::Tabs::find(h.model().tabs, 0);
+    const auto* t1 = App::Tabs::find(h.model().tabs, 1);
+    CHECK(t0 && t0->n == 0);   // untouched
+    CHECK(t1 && t1->n == 1);   // folded
     return 0;
 }
 
@@ -132,7 +134,8 @@ int message_for_a_missing_child_is_dropped() {
     h.send(ToTab{99, Tab::Bump{}});            // no such tab
     h.advance(1ms);
     CHECK(h.model().tabs.size() == 1);
-    CHECK(App::Tabs::find(h.model().tabs, 0)->n == 0);
+    const auto* t0 = App::Tabs::find(h.model().tabs, 0);
+    CHECK(t0 && t0->n == 0);
     CHECK(h.kernel().fault_count() == 0);      // dropped, not a fault
     return 0;
 }
@@ -210,9 +213,11 @@ int task_results_come_back_to_their_own_child() {
     // The task runs on the real pool, so wait for it rather than assuming a
     // step is enough (advance() doesn't wait for another thread).
     CHECK(h.run_until_idle());
-    CHECK(App::Tabs::find(h.model().tabs, 0)->n == 0);
-    CHECK(App::Tabs::find(h.model().tabs, 1)->n == 7);   // the task's value
-    CHECK(!App::Tabs::find(h.model().tabs, 1)->loading);
+    const auto* t0 = App::Tabs::find(h.model().tabs, 0);
+    const auto* t1 = App::Tabs::find(h.model().tabs, 1);
+    CHECK(t0 && t0->n == 0);
+    CHECK(t1 && t1->n == 7);   // the task's value
+    CHECK(!t1->loading);
     return 0;
 }
 

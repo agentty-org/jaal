@@ -215,7 +215,7 @@ static int pool_tests(const jaal::unlocked& cap) {
     {
         k::pool p(4);
         auto c = counters_t::make();
-        for (int i = 0; i < 64; ++i) p.post([](std::stop_token, counters_t c) { ++c->ran; }, c);
+        for (int i = 0; i < 64; ++i) p.post([](std::stop_token, counters_t job) { ++job->ran; }, c);
         while (c->ran < 64) std::this_thread::sleep_for(1ms);
         if (p.worker_count() > 4) return 40;
     }
@@ -226,7 +226,7 @@ static int pool_tests(const jaal::unlocked& cap) {
         k::pool p(2, [&](std::exception_ptr) { ++errors; });
         p.post([](std::stop_token) { throw std::runtime_error("boom"); });
         auto c = counters_t::make();
-        p.post([](std::stop_token, counters_t c) { c->started = true; }, c);
+        p.post([](std::stop_token, counters_t job) { job->started = true; }, c);
         while (!c->started || errors == 0) std::this_thread::sleep_for(1ms);
         if (errors != 1) return 41;
     }
@@ -235,10 +235,10 @@ static int pool_tests(const jaal::unlocked& cap) {
     {
         k::pool p(2);
         auto c = counters_t::make();
-        p.post([](std::stop_token st, counters_t c) {
-            c->started = true;
+        p.post([](std::stop_token st, counters_t job) {
+            job->started = true;
             while (!st.stop_requested()) std::this_thread::sleep_for(1ms);
-            c->saw_stop = true;
+            job->saw_stop = true;
         }, c);
         while (!c->started) std::this_thread::sleep_for(1ms);
         p.shutdown(cap);                             // must return
@@ -254,10 +254,10 @@ static int pool_tests(const jaal::unlocked& cap) {
         auto c = counters_t::make();
         {
             k::pool p(2);
-            p.post_isolated([](std::stop_token st, counters_t c) {
-                c->started = true;
+            p.post_isolated([](std::stop_token st, counters_t job) {
+                job->started = true;
                 while (!st.stop_requested()) std::this_thread::sleep_for(1ms);
-                c->saw_stop = true;
+                job->saw_stop = true;
             }, c);
             while (!c->started) std::this_thread::sleep_for(1ms);
         }                                            // ~pool: request stop, don't join

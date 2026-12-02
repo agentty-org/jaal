@@ -109,12 +109,12 @@ static int run(const jaal::unlocked& cap) {
         auto f = flags_t::make();
         {
             jaal::kernel::pool p;
-            p.post_isolated([](std::stop_token, flags_t f) {
-                f->entered = true;
+            p.post_isolated([](std::stop_token, flags_t job) {
+                job->entered = true;
                 // Ignores its stop_token on purpose: a cooperative job would
                 // not distinguish a barrier from a short grace.
                 std::this_thread::sleep_for(300ms);
-                f->finished = true;
+                job->finished = true;
             }, f);
             while (!f->entered.load()) std::this_thread::yield();
             const std::size_t stuck = p.shutdown(cap, jaal::kernel::pool::no_deadline);
@@ -129,8 +129,8 @@ static int run(const jaal::unlocked& cap) {
     {
         auto f = flags_t::make();
         jaal::kernel::pool p;
-        p.post_isolated([](std::stop_token, flags_t f) {
-            f->entered = true;
+        p.post_isolated([](std::stop_token, flags_t job) {
+            job->entered = true;
             std::this_thread::sleep_for(2s);
         }, f);
         while (!f->entered.load()) std::this_thread::yield();
@@ -149,10 +149,10 @@ static int run(const jaal::unlocked& cap) {
         auto f = flags_t::make();
         const auto t0 = clk::now();
         {
-            auto fut = p.submit_isolated([](std::stop_token, flags_t f) {
-                f->entered = true;
+            auto fut = p.submit_isolated([](std::stop_token, flags_t job) {
+                job->entered = true;
                 std::this_thread::sleep_for(400ms);
-                f->finished = true;
+                job->finished = true;
                 return 7;
             }, f);
             while (!f->entered.load()) std::this_thread::yield();
