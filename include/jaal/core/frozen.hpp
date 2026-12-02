@@ -159,6 +159,10 @@ consteval auto frozen_reason() {
                 m += "a handle whose state other threads can change";
             else if constexpr (std::is_union_v<C>)
                 m += "a union jaal can't see inside";
+            else if constexpr (detail::stdshape::user_tuple_like<std::remove_cv_t<C>>)
+                m += "a class with a tuple protocol, which jaal won't take as a list "
+                     "of its fields; if const access can never change it, specialise "
+                     "jaal::frozen_opt_in for it (and check it with jaal::audit::claim)";
             else if constexpr (std::is_class_v<C> && !meta::aggregate_struct<C>)
                 m += "a class jaal can't see inside; if const access can never "
                      "change it, specialise jaal::frozen_opt_in for it";

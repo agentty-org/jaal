@@ -5,13 +5,18 @@
 
 #include <array>
 #include <chrono>
+#include <complex>
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -138,6 +143,40 @@ static_assert(!Sendable<DerivedBoth>);
 static_assert(!Sendable<Raw>);
 static_assert(std::is_same_v<sendable_culprit_t<std::vector<Opaque>>, Opaque>);
 
+// A tuple protocol lists what get<I>() returns, not what the class holds:
+// every shape of hidden state below is behind one harmless element.
+class TupleLiar {
+    std::string s_;
+    [[maybe_unused]] int* p_ = nullptr;
+public:
+    template <std::size_t> const std::string& get() const { return s_; }
+};
+class TupleEmpty { [[maybe_unused]] int* p_ = nullptr; };
+struct PtrBase { int* p = nullptr; };
+struct TupleBase : PtrBase { int n = 0; template <std::size_t> int get() const { return n; } };
+// Honest and all public, still not trusted: the protocol could say anything.
+struct TuplePublic { int a; std::string b; template <std::size_t> const int& get() const { return a; } };
+
+template <> struct std::tuple_size<TupleLiar> : std::integral_constant<std::size_t, 1> {};
+template <> struct std::tuple_element<0, TupleLiar> { using type = std::string; };
+template <> struct std::tuple_size<TupleEmpty> : std::integral_constant<std::size_t, 0> {};
+template <> struct std::tuple_size<TupleBase> : std::integral_constant<std::size_t, 1> {};
+template <> struct std::tuple_element<0, TupleBase> { using type = int; };
+template <> struct std::tuple_size<TuplePublic> : std::integral_constant<std::size_t, 1> {};
+template <> struct std::tuple_element<0, TuplePublic> { using type = int; };
+
+static_assert(!Sendable<TupleLiar>);
+static_assert(!Sendable<TupleEmpty>);
+static_assert(!Sendable<TupleBase>);
+static_assert(!Sendable<TuplePublic>);
+static_assert(!jaal::meta::aggregate_struct<TuplePublic>);
+static_assert(std::is_same_v<sendable_culprit_t<std::vector<TupleLiar>>, TupleLiar>);
+
+// The std tuple-likes keep their own rules.
+static_assert(Sendable<std::complex<double>>);
+static_assert(Sendable<std::integer_sequence<int, 1, 2>>);
+static_assert(!Sendable<std::ranges::subrange<int*>>);
+
 // opt-in / opt-out
 class OwnedHandle {
     [[maybe_unused]] int fd_ = -1;
@@ -181,6 +220,13 @@ static_assert(why.view().find("borrows memory") != std::string_view::npos);
 
 constexpr auto why_opaque = jaal::sendable_reason<std::vector<Opaque>>();
 static_assert(why_opaque.view().find("sendable_opt_in") != std::string_view::npos);
+
+constexpr auto why_tuple = jaal::sendable_reason<TupleLiar>();
+static_assert(why_tuple.view().find("tuple protocol") != std::string_view::npos);
+static_assert(why_tuple.view().find("sendable_opt_in") != std::string_view::npos);
+
+constexpr auto why_subrange = jaal::sendable_reason<std::ranges::subrange<int*>>();
+static_assert(why_subrange.view().find("a view that borrows") != std::string_view::npos);
 
 constexpr auto why_shared = jaal::sendable_reason<std::shared_ptr<int>>();
 static_assert(why_shared.view().find("jaal::shared") != std::string_view::npos);

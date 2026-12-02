@@ -19,7 +19,7 @@
 //   - a reference field `int& r`     → int&         (references keep their kind)
 //   - an array field `int a[3]`      → const int[3]
 //
-// When structured binding packs aren't available (MSVC today), `decomposable`
+// When structured binding packs aren't available (MSVC today), `aggregate_struct`
 // is false for everything and callers fall back to shallow rules.
 
 #include <cstddef>
@@ -61,11 +61,20 @@ inline constexpr bool has_fields_support = JAAL_HAS_FIELDS;
 // their state, so jaal can prove them instead of a human claiming it. A class
 // with any private field can't be bound and still needs an opt-in, as can a
 // polymorphic one (a base can't see what a derived class adds).
-// Tuple-like types (std::pair, std::array) also have a binding size but are
-// NOT treated as structs here: they are handled by their own rules, which is
-// more precise.
+// A class with a tuple protocol (std::tuple_size<T>) is NOT one: a binding
+// then yields the elements its get<I>() declares, not its data members, so
+// it can hide any state. std::pair, std::tuple and std::array have their own
+// rules in core/stdshape.hpp; any other such class needs an opt-in.
+
+/// T specialises std::tuple_size, so a structured binding uses get<I>().
 template <class T>
-concept aggregate_struct =
+concept has_tuple_protocol = requires { std::tuple_size<T>::value; };
+
+/// A class a structured binding can take apart: by its fields, or by its
+/// tuple protocol. Only for walks that may trust what get<I>() declares
+/// (core/diff.hpp); safety checks use aggregate_struct.
+template <class T>
+concept destructurable =
     has_fields_support
     && std::is_class_v<T>
     && !std::is_polymorphic_v<T>
@@ -74,6 +83,9 @@ concept aggregate_struct =
     && requires { __builtin_structured_binding_size(T); }
 #endif
     ;
+
+template <class T>
+concept aggregate_struct = destructurable<T> && !has_tuple_protocol<T>;
 
 // ── fields_t ─────────────────────────────────────────────────────────────────────
 // The pack binding below is SYNTAX that older compilers can't even parse,

@@ -14,7 +14,8 @@
 //     unique_ptr if its pointee is (ownership moves with it), views and
 //     shared_ptr/weak_ptr never, stop_token yes (built for threads)
 //   * plain structs field by field, recursively, recursive types included
-//   * anything jaal can't see inside (private fields, unions): no, unless
+//   * anything jaal can't see inside (private fields, unions, a class with
+//     a tuple protocol: its get<I>() need not be its state): no, unless
 //     it opts in
 //
 // Opt-in, for a class that owns everything it holds:
@@ -175,6 +176,10 @@ consteval auto sendable_reason() {
             m += "a union jaal can't see inside (use std::variant)";
         else if constexpr (sendable_opt_out<std::remove_cv_t<C>>)
             m += "a type marked thread-bound (sendable_opt_out)";
+        else if constexpr (detail::stdshape::user_tuple_like<std::remove_cv_t<C>>)
+            m += "a class with a tuple protocol, which jaal won't take as a list of "
+                 "its fields; if it owns everything it holds, specialise "
+                 "jaal::sendable_opt_in for it (and check it with jaal::audit::claim)";
         else if constexpr (std::is_class_v<C> && !meta::aggregate_struct<C>)
             m += "a class jaal can't see inside; if it owns everything it "
                  "holds, specialise jaal::sendable_opt_in for it";
