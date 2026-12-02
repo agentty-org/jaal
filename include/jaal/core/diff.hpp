@@ -69,7 +69,7 @@ void walk(const T& a, const T& b, std::string& path, std::vector<field_change>& 
         if (!(a == b)) out.push_back({path, show(a, o), show(b, o)});
     }
 #if JAAL_HAS_FIELDS
-    else if constexpr (meta::destructurable<T>) {
+    else if constexpr (meta::detail::destructurable<T>) {
         const auto& [... xs] = a;
         const auto& [... ys] = b;
         std::size_t i = 0;

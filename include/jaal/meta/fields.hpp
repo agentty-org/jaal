@@ -66,13 +66,15 @@ inline constexpr bool has_fields_support = JAAL_HAS_FIELDS;
 // it can hide any state. std::pair, std::tuple and std::array have their own
 // rules in core/stdshape.hpp; any other such class needs an opt-in.
 
+namespace detail {
 /// T specialises std::tuple_size, so a structured binding uses get<I>().
 template <class T>
 concept has_tuple_protocol = requires { std::tuple_size<T>::value; };
 
 /// A class a structured binding can take apart: by its fields, or by its
 /// tuple protocol. Only for walks that may trust what get<I>() declares
-/// (core/diff.hpp); safety checks use aggregate_struct.
+/// (core/diff.hpp, and JoinFree, which is opt-out); safety checks use
+/// aggregate_struct.
 template <class T>
 concept destructurable =
     has_fields_support
@@ -83,9 +85,10 @@ concept destructurable =
     && requires { __builtin_structured_binding_size(T); }
 #endif
     ;
+}  // namespace detail
 
 template <class T>
-concept aggregate_struct = destructurable<T> && !has_tuple_protocol<T>;
+concept aggregate_struct = detail::destructurable<T> && !detail::has_tuple_protocol<T>;
 
 // ── fields_t ─────────────────────────────────────────────────────────────────────
 // The pack binding below is SYNTAX that older compilers can't even parse,

@@ -170,6 +170,8 @@ static_assert(!Sendable<TupleEmpty>);
 static_assert(!Sendable<TupleBase>);
 static_assert(!Sendable<TuplePublic>);
 static_assert(!jaal::meta::aggregate_struct<TuplePublic>);
+// Still destructurable: diff and JoinFree may walk what get<I>() declares.
+static_assert(jaal::meta::detail::destructurable<TuplePublic>);
 static_assert(std::is_same_v<sendable_culprit_t<std::vector<TupleLiar>>, TupleLiar>);
 
 // The std tuple-likes keep their own rules.

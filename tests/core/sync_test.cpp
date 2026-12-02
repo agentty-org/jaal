@@ -47,6 +47,8 @@ static_assert(Sync<ArrAtomics>);
 static_assert(Sync<PairAtomics>);
 static_assert(Sync<TupleAtomics>);
 static_assert(Sync<ArrGuarded>);
+struct ArrEmpty     { std::array<int, 0> a; };              // nothing to write
+static_assert(Sync<ArrEmpty>);
 
 // ── what isn't ───────────────────────────────────────────────────────────
 struct Writable   { std::string s; };                       // anyone can write it
@@ -78,6 +80,11 @@ template <> struct std::tuple_size<TupleConstLiar> : std::integral_constant<std:
 template <> struct std::tuple_element<0, TupleConstLiar> { using type = const int; };
 static_assert(!Sync<TupleConstLiar>);
 static_assert(jaal::sync_reason<TupleConstLiar>().view().find("tuple protocol") != std::string_view::npos);
+static_assert(!jaal::ConstSync<TupleConstLiar>);
+// A const field of such a class is named for its protocol, not as "const but not Frozen".
+struct HoldsConstLiar { const TupleConstLiar t; };
+static_assert(!Sync<HoldsConstLiar>);
+static_assert(jaal::sync_reason<HoldsConstLiar>().view().find("tuple protocol") != std::string_view::npos);
 
 // An opt-in is a human's claim.
 class Counter { std::atomic<int> n_{0}; public: void bump() { ++n_; } };

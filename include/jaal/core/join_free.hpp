@@ -73,7 +73,7 @@ struct join_free_policy {
         else if constexpr (std::is_class_v<U> && meta::aggregate_struct<U>) return d::structural{};
         // Sendable and Frozen must not trust a tuple protocol (meta/fields.hpp),
         // but an opt-OUT check loses nothing by looking at what it declares.
-        else if constexpr (s::user_tuple_like<U> && meta::destructurable<U>)
+        else if constexpr (s::user_tuple_like<U> && meta::detail::destructurable<U>)
             return []<std::size_t... I>(std::index_sequence<I...>) {
                 return d::into<std::remove_cvref_t<std::tuple_element_t<I, U>>...>{};
             }(std::make_index_sequence<std::tuple_size_v<U>>{});
