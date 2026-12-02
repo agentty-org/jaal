@@ -76,6 +76,9 @@ template <class T> inline constexpr bool fixed_std_tuple = false;
 template <class A, class B> inline constexpr bool fixed_std_tuple<std::pair<A, B>> = true;
 template <class... A> inline constexpr bool fixed_std_tuple<std::tuple<A...>> = true;
 template <class T, std::size_t N> inline constexpr bool fixed_std_tuple<std::array<T, N>> = true;
+// An empty array has no element to write, like an empty struct.
+template <class T> inline constexpr bool empty_std_array = false;
+template <class T> inline constexpr bool empty_std_array<std::array<T, 0>> = true;
 
 struct sync_policy {
     template <class T>
@@ -96,6 +99,7 @@ struct sync_policy {
         else if constexpr (std::is_const_v<T>)
             return std::conditional_t<Frozen<U>, d::accept, d::reject>{};
         else if constexpr (is_plain_atomic<U>)                 return d::accept{};
+        else if constexpr (empty_std_array<U>)                 return d::accept{};
         else if constexpr (fixed_std_tuple<U>)
             return typename stdshape::elements<stdshape::shape_t<U>>::template as<d::into>{};
         else if constexpr (std::is_array_v<U> || meta::aggregate_struct<U>)
@@ -175,12 +179,12 @@ consteval auto sync_reason() {
         } else {
             m += ": ";
         }
-        if constexpr (std::is_const_v<C>)
-            m += "which is const but not Frozen (it can still change through const access)";
-        else if constexpr (detail::stdshape::user_tuple_like<std::remove_cv_t<C>>)
+        if constexpr (detail::stdshape::user_tuple_like<std::remove_cv_t<C>>)
             m += "a class with a tuple protocol, which jaal won't take as a list of "
                  "its fields; make it a guarded<U>, or if every member function is "
                  "safe to call concurrently, specialise jaal::sync_opt_in for it";
+        else if constexpr (std::is_const_v<C>)
+            m += "which is const but not Frozen (it can still change through const access)";
         else if constexpr (std::is_class_v<C> && !meta::aggregate_struct<C>)
             m += "a class jaal can't see inside; make it a guarded<U>, or if every "
                  "member function is safe to call concurrently, specialise "

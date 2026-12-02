@@ -143,7 +143,7 @@ template <> struct shape_of<std::exception_ptr> { using type = sync_handle; };
 // A class outside this table with a tuple protocol: jaal won't take its
 // get<I>() as a list of its state (meta/fields.hpp), so it needs an opt-in.
 template <class T>
-concept user_tuple_like = std::is_same_v<shape_t<T>, unknown> && meta::has_tuple_protocol<T>;
+concept user_tuple_like = std::is_same_v<shape_t<T>, unknown> && meta::detail::has_tuple_protocol<T>;
 
 // The element types a shape is built from, as a walk decision:
 //   owns<A...>         → into<A...>
