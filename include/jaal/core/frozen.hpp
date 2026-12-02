@@ -28,6 +28,8 @@
 //   jaal::shared<T>                      frozen (only exists for frozen T)
 //   plain struct                         every field frozen, and NO `mutable`
 //   class jaal can't see inside          NOT, unless it opts in
+//   other class with a tuple protocol    NOT, unless it opts in: get<I>() may
+//                                        not list a `mutable` or pointer field
 
 #include <cstddef>
 #include <type_traits>

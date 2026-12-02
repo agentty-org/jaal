@@ -18,6 +18,11 @@
 //   value_of<R>              R Sendable            R Frozen
 //   sync_handle              yes (thread-safe)     never (state changes)
 //   unknown                  (not a std type)      (not a std type)
+//
+// Every std type with a tuple protocol (pair, tuple, array, complex,
+// integer_sequence, ranges::subrange) MUST have an entry: the walker won't
+// bind a tuple-like class (meta/fields.hpp), so one missing here is opaque
+// and rejected. A new one in a future standard needs a line here.
 
 #include <array>
 #include <chrono>
