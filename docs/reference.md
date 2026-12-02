@@ -587,6 +587,10 @@ Refuses raw pointers, references, views (`string_view`, `span`) and
 `shared_ptr`-to-mutable — anything that may point at memory another thread
 frees or mutates.
 
+A class with its own tuple protocol (`std::tuple_size`, `get<I>()`) is not
+walked: `get<I>()` need not list the real fields. It opts in like any class
+with private members. The std tuple-likes keep their own rules.
+
 Opt in when you know better, **with the reason written down**:
 
 ```cpp
@@ -616,8 +620,9 @@ after construction.
 Many threads may use the same `T&` at once. Checked field by field on a
 plain struct: a field is fine when it's `const` and Frozen, a `guarded`, a
 `published`, an atomic number, or a `const` owning pointer to something
-Sync. Anything writable fails. A class jaal can't walk opts in with
-`sync_opt_in`.
+Sync. A `std::pair`, `std::tuple` or `std::array` is checked element by
+element. Anything writable fails. A class jaal can't walk, including one
+with its own tuple protocol, opts in with `sync_opt_in`.
 
 ### `co_owned<T>`
 

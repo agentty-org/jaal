@@ -111,7 +111,8 @@ subscription lifecycle. Everything else is a library on top of `task` and
 
 - `Sendable<T>`: deep check that a value holds nothing borrowed (views,
   pointers, shared mutable ownership) before it crosses a thread. Looks
-  inside plain structs field by field.
+  inside plain structs field by field (not through a class's own tuple
+  protocol, which needn't list its real fields).
 - `Frozen<T>`: `const` really is deep (no `mutable` fields, no pointee
   reachable through `const`).
 - `shared<T>`: the one way to share data between threads; requires both.

@@ -206,6 +206,14 @@ Opt-in for classes jaal can't look inside:
 template <> inline constexpr bool jaal::sendable_opt_in<MyHandle> = true;
 ```
 
+A class with its own tuple protocol is in that group even when every member
+is public: `auto& [...xs] = t` then binds what `get<I>()` returns, and the
+class decides what that is, so a private pointer or `mutable` cache need not
+appear. jaal reads the protocol as an interface, never as an inventory. Opt
+in, and on a reflection build back the claim with `audit::claim` (core/
+audit.hpp), which walks the real members. The std tuple-likes (`pair`,
+`tuple`, `array`, `complex`, ...) have rules of their own in the table above.
+
 An opt-in is grep-able and shows up in review. It's the one Level C hole in
 this table.
 
@@ -430,6 +438,8 @@ On a plain struct it is checked field by field, as declared:
 | `const std::stop_source`, `const co_owned<U>` | always |
 | `const shared_ptr<U>`, `const unique_ptr<U>` | U is Sync |
 | a nested plain struct | its fields are |
+| `std::pair`, `std::tuple`, `std::array` | each element is, checked as a field |
+| a class with its own tuple protocol | never, unless it opts in |
 | anything else | never: a writable field is a race |
 
 A class jaal can't see inside opts in with `sync_opt_in` (agentty spells it
@@ -520,7 +530,10 @@ void bump(const jaal::below<cache_rank>& cap, std::string k) {
 - **Nothing that joins threads lives inside one.** `guarded<T>` requires
   `JoinFree<T>`: no part of `T` is a pool, a `worker_group`, or another
   `joins_on_destroy` type, because a destructor that waits would be a
-  blocking wait under the lock that no signature shows.
+  blocking wait under the lock that no signature shows. JoinFree is
+  opt-out (a class it can't see into passes), so unlike Sendable it also
+  walks the elements a tuple protocol declares: they can only add a joiner
+  to find.
 - Used rarely. The preferred answer is always an owner you send messages
   to, and a value read far more often than it changes is a `published<T>`,
   which has no lock and no rank.
@@ -724,8 +737,9 @@ stop that. It can make it visible:
 - **Copies.** Moving data across threads instead of sharing it costs moves,
   and occasionally copies. `shared<T>` covers the cases where that matters.
 - **Aggregates only.** Deep `Sendable` works on plain structs. Classes with
-  private fields need an opt-in, and that's a real hole a careless opt-in
-  opens.
+  private fields, or with their own tuple protocol, need an opt-in, and
+  that's a real hole a careless opt-in opens. `audit::claim` checks the
+  claim on reflection builds.
 
 ## 9. What's still convention (Level C)
 

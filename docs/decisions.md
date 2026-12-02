@@ -106,6 +106,9 @@ unchecked type is a visible, commented claim.
 **Cost.** Needs GCC 16 / clang 22. It found a real race in agentty
 (`LazyBytes`, 19 TSan reports → 0) on its first run against real code.
 
+*Refined by [D47](#d47-a-tuple-protocol-is-an-interface-not-a-list-of-fields):
+a class's own tuple protocol is not taken as its list of fields.*
+
 ## D8. `Frozen` is separate from `Sendable`
 
 **Decision.** Two properties: `Sendable` (safe to *move* to another thread)
@@ -1150,3 +1153,33 @@ short, and on Linux the best of them under 17 ms.
 **Cost.** Breaking for anything that implements `Reactor` outside jaal
 (none known). Windows uses one more of WaitForMultipleObjects' 64 slots,
 so `max_watched` is 62. `wait_hint()` may return any duration.
+
+## D47. A tuple protocol is an interface, not a list of fields
+
+**Decision.** `Sendable`, `Frozen` and `Sync` never walk a class through
+its own tuple protocol (`std::tuple_size`, `get<I>()`). Such a class is
+opaque and opts in like one with private members. The std tuple-likes
+(`pair`, `tuple`, `array`, `complex`, `integer_sequence`,
+`ranges::subrange`) get rules in the shape table instead. Walks that may
+trust `get<I>()` keep doing so: `diff`, and `JoinFree`, which is opt-out.
+
+**Alternatives.** Trust the protocol (what D7's walker did by accident).
+Check that the declared arity matches the data members: no portable way to
+count them without reflection. Bind a class derived from `T`, which has no
+`tuple_size` and so exposes `T`'s real public members: keeps deep checks
+for honest all-public tuple-likes, but GCC 16 only gets it right if the
+derived class is instantiated first, a `final` class still can't be
+checked, and no user needs it yet.
+
+**Why.** A binding through the protocol yields what `get<I>()` returns,
+chosen by the class's author. A class could hold a raw pointer, a `mutable`
+cache or writable state, declare one harmless element, and pass all three
+checks with no opt-in: worse than an opt-in, because nothing in the code
+claims it is safe. The comment in `fields.hpp` already said tuple-likes
+were excluded; the code didn't check.
+
+**Cost.** An all-public struct that also publishes a tuple protocol now
+needs an opt-in (none known in jaal, maya or agentty). `stdshape.hpp`
+includes `<complex>` and `<ranges>`: about 13k more preprocessed lines
+through `jaal.hpp`. Any tuple-like std type a future standard adds is
+opaque until it gets a line in the shape table.

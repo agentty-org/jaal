@@ -385,9 +385,10 @@ private:
 A Msg crosses threads, so it must not carry anything borrowed. `Sendable` is
 deep: it looks inside aggregate structs field by field using C++26
 structured binding packs, so a `string_view` hidden in a nested struct is
-rejected. Full rules, the `Frozen` / `shared<T>` types for sharing
-immutable data, and the opt-in for classes jaal can't look inside are in
-[concurrency.md](concurrency.md) section 4.
+rejected. A class with its own tuple protocol is not trusted to list its
+fields through `get<I>()`. Full rules, the `Frozen` / `shared<T>` types for
+sharing immutable data, and the opt-in for classes jaal can't look inside
+are in [concurrency.md](concurrency.md) section 4.
 
 ### 3.8 Errors
 
@@ -930,7 +931,7 @@ jaal/
 │   ├── meta/                     no dependencies at all
 │   │   ├── list.hpp              list, member_of, subset_of, unique, index_of
 │   │   ├── algo.hpp              concat, dedup, minus, map, filter
-│   │   ├── fields.hpp            field types of an aggregate (binding packs)
+│   │   ├── fields.hpp            field types of an aggregate (binding packs; not tuple-likes)
 │   │   ├── fixed_string.hpp      NTTP strings for effect names
 │   │   ├── type_name.hpp         readable type names for diagnostics
 │   │   ├── declares.hpp          does a type name this member? (any shape)
