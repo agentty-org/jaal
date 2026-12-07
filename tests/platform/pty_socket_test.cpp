@@ -9,6 +9,7 @@
 //           both ways, peer close is hangup/EOF, a second listener on the
 //           same path is refused.
 
+#include <jaal/meta/target.hpp>
 #include <jaal/platform.hpp>
 
 #include <chrono>

@@ -5,6 +5,7 @@
 
 #include <cerrno>
 #include <cstring>
+#include <string>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -166,7 +167,12 @@ result<std::size_t> local_stream::write_some(const char* buf, std::size_t len) {
 
 result<std::size_t> local_stream::send_with(borrowed_handle h, const char* buf, std::size_t len) {
     if (len == 0) return std::unexpected(error::make(std::errc::invalid_argument, "local socket: send_with nothing"));
-    iovec iov{const_cast<char*>(buf), len};
+    // sendmsg's iovec is non-const by history (the kernel only reads it):
+    // the bytes go from a copy we own. (A frame is a few bytes.)
+    std::string copy(buf, len);
+    iovec iov{};
+    iov.iov_base = copy.data();
+    iov.iov_len = copy.size();
     alignas(cmsghdr) char ctl[CMSG_SPACE(sizeof(int))]{};
     msghdr mh{};
     mh.msg_iov = &iov;
