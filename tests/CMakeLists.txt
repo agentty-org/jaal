@@ -91,6 +91,8 @@ jaal_test(kernel_clocked_test kernel/clocked_test.cpp)
 jaal_test(platform_conformance platform/conformance.cpp)
 # Every process backend: posix_process here, windows_process under wine.
 jaal_test(platform_process_conformance platform/process_conformance.cpp)
+# The pty (forkpty / ConPTY) and the local socket (AF_UNIX everywhere), real.
+jaal_test(platform_pty_socket_test platform/pty_socket_test.cpp)
 if(JAAL_PLATFORM_POSIX)
     # The same suite with pidfd_open denied, so the fallback exit watcher
     # meets every check the pidfd path does. Without the fallback, a child's

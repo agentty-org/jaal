@@ -77,7 +77,10 @@ if(JAAL_PLATFORM_WINDOWS)
          src/platform/windows/console_signals.cpp
          src/platform/windows/file_lock.cpp
          src/platform/windows/handle.cpp
-         src/platform/windows/process.cpp)
+         src/platform/windows/process.cpp
+         src/platform/windows/pty.cpp
+         src/platform/windows/local_socket.cpp
+         src/platform/windows/session.cpp)
 elseif(JAAL_PLATFORM_POSIX)
     list(APPEND JAAL_PLATFORM_SOURCES
          src/platform/posix/poll_reactor.cpp
@@ -85,6 +88,9 @@ elseif(JAAL_PLATFORM_POSIX)
          src/platform/posix/signals.cpp
          src/platform/posix/handle.cpp
          src/platform/posix/process.cpp
+         src/platform/posix/pty.cpp
+         src/platform/posix/local_socket.cpp
+         src/platform/posix/session.cpp
          src/platform/posix/file_lock.cpp
          src/platform/sim/process.cpp
          src/platform/sim/file_lock.cpp)
@@ -150,6 +156,9 @@ if(JAAL_PLATFORM_WINDOWS)
     # winmm: timeBeginPeriod/timeEndPeriod, used by the wait_reactor to raise
     # the process timer resolution to 1 ms so sub-frame timers are honoured.
     target_link_libraries(jaal PUBLIC winmm)
+    # ws2_32: local sockets (AF_UNIX) and the reactor's socket waits.
+    # shell32/ole32: SHGetKnownFolderPath, CoTaskMemFree (session.cpp).
+    target_link_libraries(jaal PUBLIC ws2_32 shell32 ole32)
 endif()
 # jaal's own sources get the strict warnings. Taken as a genex over the
 # private target's options rather than linking it: a PRIVATE link on a

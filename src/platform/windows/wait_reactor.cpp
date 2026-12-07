@@ -9,6 +9,7 @@
 #ifndef NOMINMAX
 #  define NOMINMAX
 #endif
+#include <winsock2.h>  // sockets: WSAEventSelect, WSAPoll (before windows.h)
 #include <windows.h>
 #include <timeapi.h>   // timeBeginPeriod / timeEndPeriod (winmm)
 
@@ -72,6 +73,47 @@ bool pipe_gone(DWORD e) noexcept {
     return e == ERROR_BROKEN_PIPE || e == ERROR_HANDLE_EOF || e == ERROR_PIPE_NOT_CONNECTED
         || e == ERROR_INVALID_HANDLE;
 }
+
+// Is this handle a Winsock socket? getsockopt answers only for one (and
+// says WSANOTINITIALISED in a process that never started Winsock -- which
+// then has no sockets to ask about).
+bool is_socket(HANDLE h) noexcept {
+    int type = 0, len = sizeof type;
+    return ::getsockopt(reinterpret_cast<SOCKET>(h), SOL_SOCKET, SO_TYPE, reinterpret_cast<char*>(&type), &len) == 0;
+}
+
+// A socket can't be waited on itself. WSAEventSelect ties it to an event
+// that is set whenever something NEW happens on it (data, space, a peer
+// closing, a connection to accept); readiness itself is then asked with
+// WSAPoll, which is level-triggered. The event is reset BEFORE asking, so
+// anything arriving after the question sets it again: nothing is missed.
+// (FD_WRITE fires again only after a send said WSAEWOULDBLOCK -- which is
+// exactly when a host is waiting for it.)
+struct socket_watch {
+    SOCKET s  = INVALID_SOCKET;
+    HANDLE ev = nullptr;
+    socket_watch() = default;
+    socket_watch(const socket_watch&)            = delete;
+    socket_watch& operator=(const socket_watch&) = delete;
+    static std::unique_ptr<socket_watch> start(HANDLE h) {
+        auto w = std::make_unique<socket_watch>();
+        w->s  = reinterpret_cast<SOCKET>(h);
+        w->ev = ::CreateEventW(nullptr, TRUE, TRUE, nullptr);   // set: ask at once
+        if (!w->ev) return nullptr;
+        if (::WSAEventSelect(w->s, w->ev, FD_READ | FD_WRITE | FD_CLOSE | FD_ACCEPT | FD_CONNECT) != 0) {
+            ::CloseHandle(w->ev);
+            w->ev = nullptr;
+            return nullptr;
+        }
+        return w;
+    }
+    ~socket_watch() {
+        if (ev) {
+            ::WSAEventSelect(s, nullptr, 0);   // (fails harmlessly on a closed socket)
+            ::CloseHandle(ev);
+        }
+    }
+};
 
 // A pipe can't be waited on for data, so each watched pipe gets a thread
 // parked in a zero-byte ReadFile. It returns when data or EOF arrives and
@@ -169,9 +211,10 @@ struct wait_reactor::state {
     //             poll() says for a tty)
     //   file      a disk file: always readable and writable, as poll() says
     //   pipe      read via a pipe_reader, write via the pipe's free space
+    //   socket    a Winsock socket: WSAEventSelect's event + WSAPoll
     //   messages  this thread's window-message queue (no HANDLE: the wait
     //             itself becomes MsgWaitForMultipleObjectsEx)
-    enum class kind : std::uint8_t { waitable, stream, file, pipe, messages };
+    enum class kind : std::uint8_t { waitable, stream, file, pipe, socket, messages };
 
     HANDLE wake = nullptr;
     HANDLE timer = nullptr;                   // precise timeouts; may be NULL
@@ -182,6 +225,7 @@ struct wait_reactor::state {
         kind                         k     = kind::waitable;
         bool                         live  = false;
         std::unique_ptr<pipe_reader> reader;
+        std::unique_ptr<socket_watch> sock;
     };
     std::vector<slot>          slots;
     std::vector<std::uint32_t> free;
@@ -213,6 +257,11 @@ struct wait_reactor::state {
     // write, on a duplex pipe). Write interest is short-lived backpressure.
     // If the thread can't be made, the pipe is polled too.
     static void apply(slot& sl) {
+        if (sl.k == kind::socket) {
+            if (!sl.sock) sl.sock = socket_watch::start(sl.h);
+            if (sl.sock) ::SetEvent(sl.sock->ev);   // a new interest: ask again now
+            return;
+        }
         if (sl.k != kind::pipe) return;
         if (sl.what == interest::read) {
             if (!sl.reader) sl.reader = pipe_reader::start(sl.h);
@@ -309,6 +358,7 @@ result<std::uint32_t> add_slot(State& s, HANDLE h, std::uint64_t token,
     sl.k      = k;
     sl.live   = true;
     sl.reader.reset();
+    sl.sock.reset();
     State::apply(sl);
     return idx;
 }
@@ -328,6 +378,10 @@ wait_reactor::watch(handle h, interest what, std::uint64_t token) {
     kind k = kind::waitable;
     if (h == message_queue()) {
         k = kind::messages;
+    } else if (is_socket(static_cast<HANDLE>(h))) {
+        // Before GetFileType: a socket says FILE_TYPE_PIPE, and a pipe
+        // reader's zero-byte ReadFile on a socket returns at once, forever.
+        k = kind::socket;
     } else switch (::GetFileType(static_cast<HANDLE>(h))) {
         case FILE_TYPE_PIPE: k = kind::pipe;   break;
         case FILE_TYPE_CHAR: k = kind::stream; break;
@@ -349,6 +403,7 @@ wait_reactor::watch_pipe(handle h, std::uint64_t token) {
 void wait_reactor::unwatch(state& s, std::uint32_t slot) noexcept {
     if (slot >= s.slots.size() || !s.slots[slot].live) return;
     s.slots[slot].reader.reset();             // its thread is gone before we return
+    s.slots[slot].sock.reset();
     s.slots[slot].live = false;
     s.free.push_back(slot);
 }
@@ -469,6 +524,22 @@ result<wait_result> wait_reactor::wait(wait_timeout wt) {
                     rd.readable = r;
                     rd.writable = w;
                     break;
+                case kind::socket: {
+                    // Reset first, then ask: anything after the question
+                    // sets the event again (see socket_watch).
+                    if (sl.sock) ::ResetEvent(sl.sock->ev);
+                    else must_poll = true;
+                    WSAPOLLFD p{};
+                    p.fd     = reinterpret_cast<SOCKET>(sl.h);
+                    p.events = static_cast<SHORT>((r ? POLLRDNORM : 0) | (w ? POLLWRNORM : 0));
+                    if (p.events != 0 && ::WSAPoll(&p, 1, 0) > 0) {
+                        rd.readable = r && (p.revents & (POLLRDNORM | POLLHUP | POLLERR)) != 0;
+                        rd.writable = w && (p.revents & POLLWRNORM) != 0;
+                        rd.hangup   = (p.revents & POLLHUP) != 0;
+                        rd.error    = (p.revents & (POLLERR | POLLNVAL)) != 0;
+                    }
+                    break;
+                }
                 case kind::pipe: {
                     if (r) {
                         (void)probe_pipe_read(sl, rd);
@@ -540,6 +611,8 @@ result<wait_result> wait_reactor::wait(wait_timeout wt) {
                 continue;   // not a handle: covered by the wait call below
             } else if (sl.k == kind::waitable || (sl.k == kind::stream && r)) {
                 hs.push_back(sl.h);
+            } else if (sl.k == kind::socket && sl.sock) {
+                hs.push_back(sl.sock->ev);
             } else if (sl.k == kind::pipe && r && sl.reader && sl.reader->armed
                        && sl.reader->can_block.load(std::memory_order_acquire)) {
                 hs.push_back(sl.reader->ready);
