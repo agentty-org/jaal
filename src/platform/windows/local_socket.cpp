@@ -225,6 +225,11 @@ result<local_listener> local_listener::listen(const std::string& path) {
     return local_listener{std::move(*s)};
 }
 
+local_listener local_listener::adopt(native_handle h) noexcept {
+    if (is_valid(h)) nonblocking(as_socket(h));
+    return local_listener{socket_handle{h}};
+}
+
 result<std::optional<local_stream>> local_listener::accept() {
     const SOCKET c = ::accept(as_socket(h_.get()), nullptr, nullptr);
     if (c == INVALID_SOCKET) {

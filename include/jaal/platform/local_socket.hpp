@@ -105,6 +105,9 @@ class local_listener {
 
     /// Bind and listen at `path`. address_in_use when the path exists.
     [[nodiscard]] static result<local_listener> listen(const std::string& path);
+    /// A listening socket taken over (across an exec): made non-blocking
+    /// and close-on-exec.
+    [[nodiscard]] static local_listener adopt(native_handle h) noexcept;
 
     /// Readable on the reactor when a connection is waiting.
     [[nodiscard]] borrowed_handle handle() const noexcept { return h_.borrow(); }

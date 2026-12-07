@@ -6,6 +6,8 @@
 
 #include <cerrno>
 #include <climits>
+#include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -13,9 +15,17 @@
 #include <fcntl.h>
 #include <pwd.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#if __has_include(<execinfo.h>)
+#  include <execinfo.h>
+#  define JAAL_HAVE_BACKTRACE 1
+#else
+#  define JAAL_HAVE_BACKTRACE 0
+#endif
 
 #if JAAL_OS_APPLE
 #  include <mach-o/dyld.h>   // _NSGetExecutablePath
@@ -193,6 +203,177 @@ void std_write(int which, std::string_view bytes) noexcept {
         if (n < 0 && errno == EINTR) continue;
         return;
     }
+}
+
+result<owned_handle> anonymous_file(std::string_view bytes) {
+#if JAAL_OS_LINUX
+    int fd = ::memfd_create("jaal-anon", 0);
+#else
+    int fd = -1;
+#endif
+    if (fd < 0) {
+        const char* t = std::getenv("TMPDIR");
+        std::string tmpl = std::string(t && *t ? t : "/tmp") + "/jaal-anon-XXXXXX";
+        fd = ::mkstemp(tmpl.data());
+        if (fd >= 0) ::unlink(tmpl.c_str());
+    }
+    if (fd < 0) return std::unexpected(error::from_errno(errno, "anonymous_file"));
+    owned_handle h{fd};
+    const char* p = bytes.data();
+    std::size_t left = bytes.size();
+    while (left > 0) {
+        const ssize_t n = ::write(fd, p, left);
+        if (n > 0) { p += n; left -= static_cast<std::size_t>(n); continue; }
+        if (n < 0 && errno == EINTR) continue;
+        return std::unexpected(error::from_errno(errno, "anonymous_file: write"));
+    }
+    if (::lseek(fd, 0, SEEK_SET) != 0) return std::unexpected(error::from_errno(errno, "anonymous_file: lseek"));
+    return h;
+}
+
+result<std::string> read_all(owned_handle h) {
+    std::string out;
+    char buf[65536];
+    for (;;) {
+        const ssize_t n = ::read(h.get(), buf, sizeof buf);
+        if (n > 0) { out.append(buf, static_cast<std::size_t>(n)); continue; }
+        if (n == 0) return out;
+        if (errno == EINTR) continue;
+        return std::unexpected(error::from_errno(errno, "read_all"));
+    }
+}
+
+void set_close_on_exec(native_handle h) noexcept {
+    if (h >= 0) ::fcntl(h, F_SETFD, ::fcntl(h, F_GETFD) | FD_CLOEXEC);
+}
+
+result<void> exec_keeping(const std::vector<std::string>& argv, const std::vector<native_handle>& keep) {
+    if (argv.empty()) return std::unexpected(error::make(std::errc::invalid_argument, "exec_keeping: no argv"));
+    std::vector<std::string> args = argv;
+    std::vector<char*> cargv;
+    for (auto& a : args) cargv.push_back(a.data());
+    cargv.push_back(nullptr);
+    for (const int fd : keep)
+        if (fd >= 0) ::fcntl(fd, F_SETFD, ::fcntl(fd, F_GETFD) & ~FD_CLOEXEC);
+    std::fflush(nullptr);
+    ::execv(cargv[0], cargv.data());
+    const int e = errno;   // still here: it didn't run -- everything back as it was
+    for (const int fd : keep) set_close_on_exec(fd);
+    return std::unexpected(error::from_errno(e, "exec"));
+}
+
+namespace {
+const char* g_who = "process";
+constexpr int kFatal[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT};
+
+void crashed(int sig) {
+    // async-signal-safe: write(2), backtrace_symbols_fd
+    char msg[160];
+    std::size_t n = 0;
+    auto put = [&](const char* s) { while (*s && n < sizeof msg - 1) msg[n++] = *s++; };
+    put(g_who);
+    put(": crashed (signal ");
+    if (sig >= 10) msg[n++] = static_cast<char>('0' + sig / 10);
+    msg[n++] = static_cast<char>('0' + sig % 10);
+    put(")\n");
+    (void)!::write(2, msg, n);
+#if JAAL_HAVE_BACKTRACE
+    void* frames[48];
+    ::backtrace_symbols_fd(frames, ::backtrace(frames, 48), 2);
+#endif
+    std::signal(sig, SIG_DFL);
+    ::raise(sig);
+}
+}  // namespace
+
+void log_crashes(const char* who) noexcept {
+    g_who = who ? who : "process";
+    std::signal(SIGPIPE, SIG_IGN);
+#if JAAL_HAVE_BACKTRACE
+    { void* warm[1]; (void)::backtrace(warm, 1); }   // loads libgcc now, not in the handler
+#endif
+    for (const int s : kFatal) std::signal(s, crashed);
+}
+
+result<std::size_t> write_some_to(borrowed_handle h, const char* buf, std::size_t len) {
+    const int fd = h.get();
+    if (const int fl = ::fcntl(fd, F_GETFL); fl >= 0 && !(fl & O_NONBLOCK)) ::fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    for (;;) {
+        const ssize_t n = ::write(fd, buf, len);
+        if (n >= 0) return static_cast<std::size_t>(n);
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK)
+            return std::unexpected(error::make(std::errc::operation_would_block, "write"));
+        if (errno == EPIPE) return std::unexpected(error::make(std::errc::broken_pipe, "write"));
+        return std::unexpected(error::from_errno(errno, "write"));
+    }
+}
+
+result<std::size_t> read_some_from(borrowed_handle h, char* buf, std::size_t cap) {
+    for (;;) {
+        const ssize_t n = ::read(h.get(), buf, cap);
+        if (n >= 0) return static_cast<std::size_t>(n);
+        if (errno == EINTR) continue;
+        if (errno == EAGAIN || errno == EWOULDBLOCK)
+            return std::unexpected(error::make(std::errc::operation_would_block, "read"));
+        if (errno == EIO) return std::size_t{0};
+        return std::unexpected(error::from_errno(errno, "read"));
+    }
+}
+
+bool path_exists(const std::string& path) noexcept {
+    struct stat st{};
+    return ::stat(path.c_str(), &st) == 0;
+}
+
+std::vector<std::string> opener_argv(const std::string& what) {
+#if JAAL_OS_APPLE
+    return {"open", what};
+#else
+    return {"xdg-open", what};
+#endif
+}
+
+result<void> exec_replace(const std::vector<std::string>& argv) {
+    if (argv.empty()) return std::unexpected(error::make(std::errc::invalid_argument, "exec: no argv"));
+    std::vector<std::string> args = argv;
+    std::vector<char*> cargv;
+    for (auto& a : args) cargv.push_back(a.data());
+    cargv.push_back(nullptr);
+    std::fflush(nullptr);
+    ::execvp(cargv[0], cargv.data());
+    return std::unexpected(error::from_errno(errno, "exec"));
+}
+
+std::string find_program(const std::string& name) {
+    if (name.empty()) return {};
+    if (name.find('/') != std::string::npos) return ::access(name.c_str(), X_OK) == 0 ? name : std::string{};
+    const char* path = std::getenv("PATH");
+    std::string_view rest = path ? path : "/usr/bin:/bin";
+    while (!rest.empty()) {
+        const auto colon = rest.find(':');
+        std::string dir(rest.substr(0, colon));
+        rest = colon == std::string_view::npos ? std::string_view{} : rest.substr(colon + 1);
+        if (dir.empty()) dir = ".";
+        const std::string p = dir + "/" + name;
+        if (::access(p.c_str(), X_OK) == 0) return p;
+    }
+    return {};
+}
+
+void set_env(const std::string& name, const std::string& value) noexcept {
+    if (value.empty()) ::unsetenv(name.c_str());
+    else ::setenv(name.c_str(), value.c_str(), 1);
+}
+
+std::vector<std::string> editor_argv(const std::string& file) {
+    return {"/bin/sh", "-c", "exec ${VISUAL:-${EDITOR:-vi}} \"$0\"", file};
+}
+
+std::vector<std::string> utf8_args(int argc, char** argv) {
+    std::vector<std::string> out;
+    for (int i = 0; i < argc; ++i) out.emplace_back(argv[i] ? argv[i] : "");
+    return out;
 }
 
 }  // namespace jaal::platform

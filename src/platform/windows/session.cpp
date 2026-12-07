@@ -10,9 +10,11 @@
 #  define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>  // CommandLineToArgvW
 #include <shlobj.h>   // SHGetKnownFolderPath
 
 #include <algorithm>
+#include <cstdio>
 #include <cwchar>
 #include <map>
 #include <string>
@@ -267,6 +269,176 @@ void std_write(int which, std::string_view bytes) noexcept {
             return;
         off += put;
     }
+}
+
+result<owned_handle> anonymous_file(std::string_view) {
+    return std::unexpected(error::make(std::errc::not_supported, "anonymous_file: no exec on Windows"));
+}
+
+result<std::string> read_all(owned_handle h) {
+    std::string out;
+    char buf[65536];
+    for (;;) {
+        DWORD got = 0;
+        if (!::ReadFile(static_cast<HANDLE>(h.get()), buf, sizeof buf, &got, nullptr)) {
+            const DWORD e = ::GetLastError();
+            if (e == ERROR_BROKEN_PIPE || e == ERROR_HANDLE_EOF) return out;
+            return std::unexpected(win_error("ReadFile", e));
+        }
+        if (got == 0) return out;
+        out.append(buf, got);
+    }
+}
+
+result<void> exec_keeping(const std::vector<std::string>&, const std::vector<native_handle>&) {
+    return std::unexpected(error::make(std::errc::not_supported, "exec: not on Windows"));
+}
+
+void set_close_on_exec(native_handle h) noexcept {
+    if (is_valid(h)) ::SetHandleInformation(static_cast<HANDLE>(h), HANDLE_FLAG_INHERIT, 0);
+}
+
+namespace {
+const char* g_who = "process";
+LPTOP_LEVEL_EXCEPTION_FILTER g_prev_filter = nullptr;
+
+LONG WINAPI crashed(EXCEPTION_POINTERS* ep) {
+    char msg[256];
+    const auto* r = ep ? ep->ExceptionRecord : nullptr;
+    const int n = std::snprintf(msg, sizeof msg, "%s: crashed (exception 0x%08lx at %p)\n", g_who,
+                                r ? static_cast<unsigned long>(r->ExceptionCode) : 0ul,
+                                r ? r->ExceptionAddress : nullptr);
+    DWORD w = 0;
+    if (n > 0) ::WriteFile(::GetStdHandle(STD_ERROR_HANDLE), msg, static_cast<DWORD>(n), &w, nullptr);
+    return g_prev_filter ? g_prev_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
+}
+}  // namespace
+
+void log_crashes(const char* who) noexcept {
+    g_who = who ? who : "process";
+    // No Windows Error Reporting dialog for a daemon nobody is looking at.
+    ::SetErrorMode(::GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    g_prev_filter = ::SetUnhandledExceptionFilter(crashed);
+}
+
+result<std::size_t> write_some_to(borrowed_handle h, const char* buf, std::size_t len) {
+    const HANDLE hh = static_cast<HANDLE>(h.get());
+    std::size_t cap = std::min<std::size_t>(len, 1u << 20);
+    if (::GetFileType(hh) == FILE_TYPE_PIPE) {
+        // An anonymous pipe has no non-blocking write: a chunk well under
+        // its buffer, so a full pipe stalls us one chunk at most (as
+        // windows_process's write_some).
+        cap = std::min<std::size_t>(cap, 4096);
+    }
+    DWORD put = 0;
+    if (!::WriteFile(hh, buf, static_cast<DWORD>(cap), &put, nullptr)) {
+        const DWORD e = ::GetLastError();
+        if (e == ERROR_BROKEN_PIPE || e == ERROR_NO_DATA)
+            return std::unexpected(error{std::errc::broken_pipe, static_cast<std::int32_t>(e), "write"});
+        return std::unexpected(win_error("WriteFile", e));
+    }
+    if (put == 0) return std::unexpected(error::make(std::errc::operation_would_block, "write"));
+    return static_cast<std::size_t>(put);
+}
+
+result<std::size_t> read_some_from(borrowed_handle h, char* buf, std::size_t cap) {
+    const HANDLE hh = static_cast<HANDLE>(h.get());
+    DWORD avail = 0;
+    if (::GetFileType(hh) == FILE_TYPE_PIPE) {
+        if (!::PeekNamedPipe(hh, nullptr, 0, nullptr, &avail, nullptr)) {
+            const DWORD e = ::GetLastError();
+            if (e == ERROR_BROKEN_PIPE || e == ERROR_PIPE_NOT_CONNECTED) return std::size_t{0};
+            return std::unexpected(win_error("PeekNamedPipe", e));
+        }
+        if (avail == 0) return std::unexpected(error::make(std::errc::operation_would_block, "read"));
+        cap = std::min<std::size_t>(cap, avail);
+    }
+    DWORD got = 0;
+    if (!::ReadFile(hh, buf, static_cast<DWORD>(std::min<std::size_t>(cap, 1u << 20)), &got, nullptr)) {
+        const DWORD e = ::GetLastError();
+        if (e == ERROR_BROKEN_PIPE || e == ERROR_HANDLE_EOF) return std::size_t{0};
+        return std::unexpected(win_error("ReadFile", e));
+    }
+    return static_cast<std::size_t>(got);
+}
+
+bool path_exists(const std::string& path) noexcept {
+    return ::GetFileAttributesW(widen(path).c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+std::vector<std::string> opener_argv(const std::string& what) {
+    // The shell's own handler for a URL or a file: no console window, and
+    // nothing of cmd's parsing between us and the URL (& and ^ survive).
+    return {"rundll32.exe", "url.dll,FileProtocolHandler", what};
+}
+
+std::string find_program(const std::string& name) {
+    if (name.empty()) return {};
+    const std::wstring w = widen(name);
+    wchar_t out[MAX_PATH * 2];
+    const DWORD cap = static_cast<DWORD>(std::size(out));
+    DWORD n = ::SearchPathW(nullptr, w.c_str(), L".exe", cap, out, nullptr);
+    if (n == 0 || n >= cap) {
+        for (const wchar_t* ext : {L".cmd", L".bat", L".com"}) {
+            n = ::SearchPathW(nullptr, w.c_str(), ext, cap, out, nullptr);
+            if (n > 0 && n < cap) break;
+        }
+    }
+    return n > 0 && n < cap ? narrow({out, n}) : std::string{};
+}
+
+void set_env(const std::string& name, const std::string& value) noexcept {
+    // Both layers: the C runtime's copy (getenv) and the process's (what
+    // CreateProcess hands a child).
+    ::_putenv_s(name.c_str(), value.c_str());
+    ::SetEnvironmentVariableW(widen(name).c_str(), value.empty() ? nullptr : widen(value).c_str());
+}
+
+std::vector<std::string> editor_argv(const std::string& file) {
+    for (const wchar_t* k : {L"VISUAL", L"EDITOR"})
+        if (std::string e = env(k); !e.empty())
+            return {"cmd.exe", "/d", "/c", e + " " + quote_arg(file)};   // (cmd splits "code --wait")
+    // A console editor if there is one (it runs in the tab), else Notepad.
+    for (const char* ed : {"nvim.exe", "vim.exe", "hx.exe", "micro.exe", "edit.exe"})
+        if (std::string p = find_program(ed); !p.empty()) return {p, file};
+    return {"notepad.exe", file};
+}
+
+std::vector<std::string> utf8_args(int argc, char** argv) {
+    int n = 0;
+    LPWSTR* w = ::CommandLineToArgvW(::GetCommandLineW(), &n);
+    std::vector<std::string> out;
+    if (w && n == argc) {
+        for (int i = 0; i < n; ++i) out.push_back(narrow(w[i]));
+    } else {
+        for (int i = 0; i < argc; ++i) out.emplace_back(argv[i] ? argv[i] : "");
+    }
+    if (w) ::LocalFree(w);
+    return out;
+}
+
+result<void> exec_replace(const std::vector<std::string>& argv) {
+    // No exec on Windows: the child gets our console and standard handles
+    // (so it IS this terminal's program), we wait, and leave with its code.
+    if (argv.empty()) return std::unexpected(error::make(std::errc::invalid_argument, "exec: no argv"));
+    const std::string exe = find_program(argv[0]);
+    if (exe.empty()) return std::unexpected(error::make(std::errc::no_such_file_or_directory, "exec: not found"));
+    std::wstring line = widen(join_command_line(argv));
+    line.push_back(L'\0');
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (!::CreateProcessW(widen(exe).c_str(), line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi))
+        return std::unexpected(win_error("CreateProcessW"));
+    ::CloseHandle(pi.hThread);
+    // Ctrl+C is the child's now: ours must not end us under it.
+    ::SetConsoleCtrlHandler(nullptr, TRUE);
+    ::WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    ::GetExitCodeProcess(pi.hProcess, &code);
+    ::CloseHandle(pi.hProcess);
+    std::fflush(nullptr);
+    ::ExitProcess(code);
 }
 
 }  // namespace jaal::platform
