@@ -1,0 +1,56 @@
+name: ci
+
+# jaal's whole suite on every platform it has a backend for: Linux (epoll),
+# macOS (kqueue) and Windows (the wait reactor, ConPTY, AF_UNIX). GCC 16
+# everywhere (C++26 reflection): Arch's, Homebrew's, MSYS2's UCRT64.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel gcc cmake ninja git
+      - uses: actions/checkout@v4
+      - run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DJAAL_BUILD_TESTS=ON
+          cmake --build build -j"$(nproc)"
+          ctest --test-dir build -j"$(nproc)" --output-on-failure --timeout 180
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - run: |
+          brew install gcc ninja
+          GXX=$(ls "$(brew --prefix)"/bin/g++-[0-9]* | sort -V | tail -1)
+          echo "CXX=$GXX" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DJAAL_BUILD_TESTS=ON
+          cmake --build build -j"$(sysctl -n hw.ncpu)"
+          ctest --test-dir build -j"$(sysctl -n hw.ncpu)" --output-on-failure --timeout 180
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+      - uses: actions/checkout@v4
+      - run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DJAAL_BUILD_TESTS=ON
+          cmake --build build -j"$(nproc)"
+          ctest --test-dir build -j"$(nproc)" --output-on-failure --timeout 180

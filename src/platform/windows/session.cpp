@@ -12,6 +12,8 @@
 #include <windows.h>
 #include <shellapi.h>  // CommandLineToArgvW
 #include <shlobj.h>   // SHGetKnownFolderPath
+#include <wbemidl.h>  // WMI: Win32_Process.Create, to leave a job that won't let go
+#include <oleauto.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -149,9 +151,12 @@ std::string current_dir() {
     return n > 0 && n < std::size(buf) ? narrow({buf, n}) : std::string{};
 }
 
-result<std::uint64_t> spawn_detached(const std::vector<std::string>& argv, const std::string& log,
-                                     const std::vector<std::pair<std::string, std::string>>& extra) {
-    if (argv.empty()) return std::unexpected(error::make(std::errc::invalid_argument, "spawn_detached: no argv"));
+namespace {
+
+/// CreateProcess half of spawn_detached. `breakaway`: leave our job.
+result<std::uint64_t> spawn_detached_direct(const std::vector<std::string>& argv, const std::string& log,
+                                            const std::vector<std::pair<std::string, std::string>>& extra,
+                                            bool breakaway, DWORD& err) {
     SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     const HANDLE nul = ::CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING, 0, nullptr);
     HANDLE out = INVALID_HANDLE_VALUE;
@@ -214,19 +219,117 @@ result<std::uint64_t> spawn_detached(const std::vector<std::string>& argv, const
     DWORD flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT
                 | (list ? EXTENDED_STARTUPINFO_PRESENT : 0);
     PROCESS_INFORMATION pi{};
-    BOOL ok = ::CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, TRUE, flags | CREATE_BREAKAWAY_FROM_JOB,
-                               block.empty() ? nullptr : block.data(), nullptr, &si.StartupInfo, &pi);
-    if (!ok && ::GetLastError() == ERROR_ACCESS_DENIED)
-        ok = ::CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, TRUE, flags,
-                              block.empty() ? nullptr : block.data(), nullptr, &si.StartupInfo, &pi);
-    const DWORD e = ::GetLastError();
+    const BOOL ok = ::CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, TRUE,
+                                     flags | (breakaway ? CREATE_BREAKAWAY_FROM_JOB : 0),
+                                     block.empty() ? nullptr : block.data(), nullptr, &si.StartupInfo, &pi);
+    err = ok ? 0 : ::GetLastError();
     if (list) ::DeleteProcThreadAttributeList(si.lpAttributeList);
     ::CloseHandle(nul);
     if (out != nul) ::CloseHandle(out);
-    if (!ok) return std::unexpected(win_error("CreateProcessW", e));
+    if (!ok) return std::unexpected(win_error("CreateProcessW", err));
     ::CloseHandle(pi.hThread);
     ::CloseHandle(pi.hProcess);
     return static_cast<std::uint64_t>(pi.dwProcessId);
+}
+
+/// Are we in a job (so a child of ours may die with it)?
+bool in_job() noexcept {
+    BOOL in = FALSE;
+    return ::IsProcessInJob(::GetCurrentProcess(), nullptr, &in) && in;
+}
+
+/// cmd.exe's quoting for a `set "K=V"` and an argument (a quote can't be
+/// escaped in cmd; values with one are rare and dropped).
+std::string cmd_quote(const std::string& s) {
+    std::string out = "\"";
+    for (char c : s)
+        if (c != '"') out += c;
+    return out + "\"";
+}
+
+/// Start a command line through WMI (Win32_Process.Create): the WMI
+/// service's child, so outside every job of ours. Returns the pid.
+result<std::uint64_t> wmi_create(const std::wstring& command_line) {
+    const HRESULT init = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool uninit = SUCCEEDED(init);
+    struct done { bool u; ~done() { if (u) ::CoUninitialize(); } } guard{uninit};
+    (void)::CoInitializeSecurity(nullptr, -1, nullptr, nullptr, RPC_C_AUTHN_LEVEL_DEFAULT,
+                                 RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE, nullptr);
+    IWbemLocator* loc = nullptr;
+    if (FAILED(::CoCreateInstance(CLSID_WbemLocator, nullptr, CLSCTX_INPROC_SERVER, IID_IWbemLocator,
+                                  reinterpret_cast<void**>(&loc))))
+        return std::unexpected(error::make(std::errc::not_supported, "WMI: no locator"));
+    IWbemServices* svc = nullptr;
+    BSTR ns = ::SysAllocString(L"ROOT\\CIMV2");
+    HRESULT hr = loc->ConnectServer(ns, nullptr, nullptr, nullptr, 0, nullptr, nullptr, &svc);
+    ::SysFreeString(ns);
+    loc->Release();
+    if (FAILED(hr)) return std::unexpected(error{std::errc::not_supported, static_cast<std::int32_t>(hr), "WMI: connect"});
+    ::CoSetProxyBlanket(svc, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr, RPC_C_AUTHN_LEVEL_CALL,
+                        RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE);
+    BSTR cls = ::SysAllocString(L"Win32_Process"), method = ::SysAllocString(L"Create");
+    IWbemClassObject *klass = nullptr, *in_def = nullptr, *in = nullptr, *outp = nullptr;
+    std::uint64_t pid = 0;
+    hr = svc->GetObject(cls, 0, nullptr, &klass, nullptr);
+    if (SUCCEEDED(hr)) hr = klass->GetMethod(method, 0, &in_def, nullptr);
+    if (SUCCEEDED(hr)) hr = in_def->SpawnInstance(0, &in);
+    if (SUCCEEDED(hr)) {
+        VARIANT v;
+        ::VariantInit(&v);
+        v.vt = VT_BSTR;
+        v.bstrVal = ::SysAllocString(command_line.c_str());
+        hr = in->Put(L"CommandLine", 0, &v, 0);
+        ::VariantClear(&v);
+    }
+    if (SUCCEEDED(hr)) hr = svc->ExecMethod(cls, method, 0, nullptr, in, &outp, nullptr);
+    if (SUCCEEDED(hr) && outp) {
+        VARIANT rv, pv;
+        ::VariantInit(&rv);
+        ::VariantInit(&pv);
+        if (SUCCEEDED(outp->Get(L"ReturnValue", 0, &rv, nullptr, nullptr)) && rv.vt == VT_I4 && rv.lVal != 0)
+            hr = E_FAIL;
+        if (SUCCEEDED(outp->Get(L"ProcessId", 0, &pv, nullptr, nullptr)) && pv.vt == VT_I4) pid = static_cast<std::uint64_t>(pv.lVal);
+        ::VariantClear(&rv);
+        ::VariantClear(&pv);
+    }
+    for (IUnknown* u : {static_cast<IUnknown*>(outp), static_cast<IUnknown*>(in), static_cast<IUnknown*>(in_def),
+                        static_cast<IUnknown*>(klass), static_cast<IUnknown*>(svc)})
+        if (u) u->Release();
+    ::SysFreeString(cls);
+    ::SysFreeString(method);
+    if (FAILED(hr) || pid == 0) return std::unexpected(error{std::errc::io_error, static_cast<std::int32_t>(hr), "WMI: Win32_Process.Create"});
+    return pid;
+}
+
+}  // namespace
+
+result<std::uint64_t> spawn_detached(const std::vector<std::string>& argv, const std::string& log,
+                                     const std::vector<std::pair<std::string, std::string>>& extra) {
+    if (argv.empty()) return std::unexpected(error::make(std::errc::invalid_argument, "spawn_detached: no argv"));
+    DWORD err = 0;
+    auto r = spawn_detached_direct(argv, log, extra, true, err);
+    if (r || err != ERROR_ACCESS_DENIED || !in_job()) return r;
+    // We're in a job that forbids breaking away (VS Code's terminal, a CI
+    // runner, a terminal that closes its tabs' jobs hard): a child of ours
+    // would die with it -- a daemon that ends with the window it was started
+    // from isn't one. WMI starts it instead (its service is the parent, outside
+    // our jobs), through cmd for the log and the variables WMI doesn't pass.
+    std::string inner;
+    for (const auto& [k, v] : extra) inner += "set " + cmd_quote(k + "=" + v) + "&& ";
+    // the variables that tell a daemon where it is (WMI starts the child with
+    // the user's stored environment, not ours)
+    for (const wchar_t* k : {L"ZERO_SOCKET", L"ZERO_STATE", L"SHELL", L"PATH", L"LOCALAPPDATA", L"APPDATA", L"USERPROFILE"})
+        if (const std::string v = env(k); !v.empty()) inner += "set " + cmd_quote(narrow(k) + "=" + v) + "&& ";
+    inner += join_command_line(argv);
+    if (!log.empty()) {
+        make_parent_dirs(log);
+        inner += " >>" + cmd_quote(log) + " 2>&1 <NUL";
+    }
+    const std::string line = "cmd.exe /d /s /c \"" + inner + "\"";
+    auto wmi = wmi_create(widen(line));
+    if (wmi) return wmi;
+    // No WMI: start it in our job after all. It lives as long as the job.
+    return spawn_detached_direct(argv, log, extra, false, err);
 }
 
 bool std_is_terminal(int which) noexcept {

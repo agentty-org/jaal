@@ -17,9 +17,9 @@
 #include <thread>
 #include <vector>
 
-#include <csignal>
-#include <sys/wait.h>
-#include <unistd.h>
+#include <functional>
+
+#include "../support/child_abort.hpp"
 
 namespace {
 int failures = 0;
@@ -31,32 +31,25 @@ jaal::cell<std::map<int, std::string>> g_cache;   // a cache behind an interface
 jaal::cell<int>                         g_other;
 using outer_rank = jaal::rank<10, "test.cell_outer">;
 jaal::guarded<int, outer_rank>          g_outer;
-
-/// Run f in a child process: did it abort (SIGABRT)? Bounded: a child that
-/// neither aborts nor exits in 5 s is killed and counts as "did not abort"
-/// -- this is the check for self-deadlocks, so it must never become one
-/// (cell's re-entry check used to run after the lock and hung right here).
-template <class F>
-bool aborts(F f) {
-    const pid_t pid = ::fork();
-    if (pid == 0) {
-        std::freopen("/dev/null", "w", stderr);   // the abort message is expected
-        f();
-        std::_Exit(0);
-    }
-    int st = 0;
-    for (int i = 0; i < 500; ++i) {
-        if (::waitpid(pid, &st, WNOHANG) == pid) return WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT;
-        ::usleep(10000);
-    }
-    ::kill(pid, SIGKILL);
-    ::waitpid(pid, &st, 0);
-    std::fprintf(stderr, "FAIL: a child that should have aborted hung (killed after 5 s)\n");
-    return false;
-}
+// Each misuse runs in a child process (tests/support/child_abort.hpp):
+// bounded, so cell's re-entry check -- which once ran after the lock and
+// hung right here -- can never turn the test into a deadlock.
+using jaal_test::aborts;
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const std::map<std::string, std::function<void()>> cases{
+        {"nested", [] { g_cache.with([](auto&) { g_other.with([](int& x) { ++x; }); }); }},
+        {"reenter", [] { g_cache.with([](auto&) { (void)g_cache.read([](const auto& m) { return m.size(); }); }); }},
+        {"guarded-inside", [] {
+             g_cache.with([](auto&) {
+                 jaal::thread_root([](const jaal::unlocked& cap) { g_outer.with(cap, [](int&) {}); });
+             });
+         }},
+        {"sequential", [] { g_cache.with([](auto& m) { m.clear(); }); g_other.with([](int&) {}); }},
+    };
+    if (jaal_test::run_child(argc, argv, cases)) return 0;
+
     // exclusion: 8 threads x 20k increments, none lost
     {
         jaal::cell<long> n;
@@ -82,18 +75,10 @@ int main() {
 
     // the deadlock shape -- a second lock reached from inside a cell's body
     // through a global -- aborts at once, not one run in a million
-    ok(aborts([] { g_cache.with([](auto&) { g_other.with([](int& x) { ++x; }); }); }),
-       "cell: a cell inside a cell's body aborts on the first attempt");
-    ok(aborts([] { g_cache.with([](auto&) { (void)g_cache.read([](const auto& m) { return m.size(); }); }); }),
-       "cell: re-entering the same cell aborts (it would self-deadlock)");
-    ok(aborts([] {
-           g_cache.with([](auto&) {
-               jaal::thread_root([](const jaal::unlocked& cap) { g_outer.with(cap, [](int&) {}); });
-           });
-       }),
-       "cell: a guarded taken inside a cell's body aborts");
-    ok(!aborts([] { g_cache.with([](auto& m) { m.clear(); }); g_other.with([](int&) {}); }),
-       "cell: one after the other is fine");
+    ok(aborts("nested"), "cell: a cell inside a cell's body aborts on the first attempt");
+    ok(aborts("reenter"), "cell: re-entering the same cell aborts (it would self-deadlock)");
+    ok(aborts("guarded-inside"), "cell: a guarded taken inside a cell's body aborts");
+    ok(!aborts("sequential"), "cell: one after the other is fine");
 
     // jaal::lazy: built once, by exactly one of many racing threads, read by all
     {

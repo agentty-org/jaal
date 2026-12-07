@@ -158,7 +158,8 @@ if(JAAL_PLATFORM_WINDOWS)
     target_link_libraries(jaal PUBLIC winmm)
     # ws2_32: local sockets (AF_UNIX) and the reactor's socket waits.
     # shell32/ole32: SHGetKnownFolderPath, CoTaskMemFree (session.cpp).
-    target_link_libraries(jaal PUBLIC ws2_32 shell32 ole32)
+    # wbemuuid/oleaut32: WMI, to start a daemon outside a job (session.cpp).
+    target_link_libraries(jaal PUBLIC ws2_32 shell32 ole32 oleaut32 wbemuuid)
 endif()
 # jaal's own sources get the strict warnings. Taken as a genex over the
 # private target's options rather than linking it: a PRIVATE link on a
